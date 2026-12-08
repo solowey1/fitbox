@@ -5,6 +5,13 @@
 
 const db = require('../config/database');
 
+const scaleNutrition = ({ calories, proteins, fats, carbohydrates }, factor) => ({
+  calories: calories * factor,
+  proteins: proteins * factor,
+  fats: fats * factor,
+  carbohydrates: carbohydrates * factor
+});
+
 /**
  * Получить все данные для меню Tilda в одном запросе
  * GET /api/tilda/menu
@@ -220,6 +227,8 @@ const getProgramDishes = async (req, res) => {
         d.id,
         d.title,
         d.image,
+        d.weight AS catalog_weight,
+        to_jsonb(o) AS declared_nutrition,
         npd.day_of_week,
         npd.week_number,
         npd.dish_number,
@@ -301,6 +310,7 @@ const getProgramDishes = async (req, res) => {
         ) as total_carbohydrates
       FROM nutrition_program_dishes npd
       JOIN dishes d ON npd.dish_id = d.id
+      LEFT JOIN dish_nutrition_overrides o ON o.dish_id = d.id
       WHERE npd.nutrition_program_id = $1
         AND d.in_program -- снятый флаг = черновик, в меню программы не показываем
     `;
@@ -331,32 +341,27 @@ const getProgramDishes = async (req, res) => {
 
     // Группируем блюда по дням и неделям
     const dishes = result.rows.map((row, index) => {
-      const totalWeight = parseFloat(row.total_weight) || 0;
+      const declared = row.catalog_weight && row.declared_nutrition;
+      const totalWeight = declared ? row.catalog_weight * portionCoefficient : (parseFloat(row.total_weight) || 0);
 
-      // Пересчитываем КБЖУ на 100г
-      const caloriesPer100g = totalWeight > 0
-        ? Math.round((parseFloat(row.total_calories) / totalWeight) * 100)
-        : 0;
-      const proteinsPer100g = totalWeight > 0
-        ? Math.round((parseFloat(row.total_proteins) / totalWeight) * 100)
-        : 0;
-      const fatsPer100g = totalWeight > 0
-        ? Math.round((parseFloat(row.total_fats) / totalWeight) * 100)
-        : 0;
-      const carbohydratesPer100g = totalWeight > 0
-        ? Math.round((parseFloat(row.total_carbohydrates) / totalWeight) * 100)
-        : 0;
+      // Заданное КБЖУ уже на 100 г, коэффициент программы меняет только размер порции.
+      const per100 = value => totalWeight > 0 ? Math.round((parseFloat(value) / totalWeight) * 100) : 0;
+      const nutrition = declared ? scaleNutrition(declared, 1) : {
+        calories: per100(row.total_calories),
+        proteins: per100(row.total_proteins),
+        fats: per100(row.total_fats),
+        carbohydrates: per100(row.total_carbohydrates)
+      };
 
       // Логируем каждую строку для отладки (только первые 3)
       if (index < 3) {
         console.log('Маппинг строки:', {
           title: row.title,
           total_weight: totalWeight,
-          raw_calories: row.total_calories,
-          calories_per_100g: caloriesPer100g,
-          proteins_per_100g: proteinsPer100g,
-          fats_per_100g: fatsPer100g,
-          carbs_per_100g: carbohydratesPer100g
+          calories_per_100g: nutrition.calories,
+          proteins_per_100g: nutrition.proteins,
+          fats_per_100g: nutrition.fats,
+          carbs_per_100g: nutrition.carbohydrates
         });
       }
 
@@ -370,12 +375,7 @@ const getProgramDishes = async (req, res) => {
         ingredients: row.ingredients || [],
         ingredientsText: row.ingredients_text || 'Нет информации',
         totalWeight: Math.round(totalWeight),
-        nutrition: {
-          calories: caloriesPer100g,
-          proteins: proteinsPer100g,
-          fats: fatsPer100g,
-          carbohydrates: carbohydratesPer100g
-        }
+        nutrition
       };
     });
 
@@ -410,6 +410,8 @@ const getDishDetails = async (req, res) => {
         d.id,
         d.title,
         d.image,
+        d.weight,
+        (SELECT to_jsonb(o) FROM dish_nutrition_overrides o WHERE o.dish_id = d.id) AS declared_nutrition,
         d.created_at,
         d.updated_at,
         COALESCE(
@@ -442,16 +444,18 @@ const getDishDetails = async (req, res) => {
 
     const dish = result.rows[0];
 
-    // Вычисляем общую пищевую ценность
-    const totalNutrition = (dish.ingredients || []).reduce((acc, ing) => {
-      const quantity = parseFloat(ing.quantity) / 100; // Переводим в граммы
-      return {
-        calories: acc.calories + (parseFloat(ing.calories) * quantity),
-        proteins: acc.proteins + (parseFloat(ing.proteins) * quantity),
-        fats: acc.fats + (parseFloat(ing.fats) * quantity),
-        carbohydrates: acc.carbohydrates + (parseFloat(ing.carbohydrates) * quantity)
-      };
-    }, { calories: 0, proteins: 0, fats: 0, carbohydrates: 0 });
+    // В деталях возвращается КБЖУ всей порции, а состав остаётся рецептурным.
+    const totalNutrition = dish.weight && dish.declared_nutrition
+      ? scaleNutrition(dish.declared_nutrition, dish.weight / 100)
+      : (dish.ingredients || []).reduce((acc, ing) => {
+        const quantity = parseFloat(ing.quantity) / 100;
+        return {
+          calories: acc.calories + (parseFloat(ing.calories) * quantity),
+          proteins: acc.proteins + (parseFloat(ing.proteins) * quantity),
+          fats: acc.fats + (parseFloat(ing.fats) * quantity),
+          carbohydrates: acc.carbohydrates + (parseFloat(ing.carbohydrates) * quantity)
+        };
+      }, { calories: 0, proteins: 0, fats: 0, carbohydrates: 0 });
 
     // Формируем строку ингредиентов
     const ingredientsText = (dish.ingredients || [])
@@ -488,7 +492,7 @@ const getDishDetails = async (req, res) => {
  * - Приёмы пищи, в которых есть хотя бы одно блюдо (пустые разделы на сайте не показываются)
  * - Блюда конструктора: in_constructor, заполнены цена и вес, указан хотя бы один приём
  *
- * КБЖУ на 100 г считается по ингредиентам, КБЖУ порции — пропорционально весу блюда (dishes.weight)
+ * КБЖУ на 100 г берётся из заданных данных, иначе по ингредиентам; КБЖУ порции — по dishes.weight.
  *
  * Query параметры:
  * - dates: даты через запятую (ГГГГ-ММ-ДД, до 31 шт.) — тогда в ответе availability:
@@ -585,10 +589,11 @@ const getConstructorMenu = async (req, res) => {
         GROUP BY di.dish_id
       )
       SELECT v.*, dt.meal_types, dn.ingredients_weight, dn.calories, dn.proteins,
-             dn.fats, dn.carbohydrates, dn.ingredients
+             dn.fats, dn.carbohydrates, dn.ingredients, to_jsonb(o) AS declared_nutrition
       FROM visible v
       JOIN dish_types dt ON dt.dish_id = v.id
       LEFT JOIN dish_nutrition dn ON dn.dish_id = v.id
+      LEFT JOIN dish_nutrition_overrides o ON o.dish_id = v.id
       ORDER BY v.title
     `, [menuDishIds]);
 
@@ -596,20 +601,17 @@ const getConstructorMenu = async (req, res) => {
       const weight = parseInt(row.weight);
       const ingredientsWeight = parseFloat(row.ingredients_weight) || 0;
 
-      // На 100 г: суммарное КБЖУ ингредиентов / суммарный вес ингредиентов
-      const per100 = (value) => ingredientsWeight > 0
-        ? (parseFloat(value) || 0) / ingredientsWeight * 100
-        : null;
+      const nutrition100 = row.declared_nutrition || (ingredientsWeight > 0
+        ? scaleNutrition({
+          calories: parseFloat(row.calories) || 0,
+          proteins: parseFloat(row.proteins) || 0,
+          fats: parseFloat(row.fats) || 0,
+          carbohydrates: parseFloat(row.carbohydrates) || 0
+        }, 100 / ingredientsWeight)
+        : null);
+      const portion = nutrition100 && scaleNutrition(nutrition100, weight / 100);
 
-      const nutrition100 = {
-        calories: per100(row.calories),
-        proteins: per100(row.proteins),
-        fats: per100(row.fats),
-        carbohydrates: per100(row.carbohydrates)
-      };
-
-      const round = (value, factor = 1) => value === null ? null : Math.round(value * factor) / factor;
-      const portion = (value) => value === null ? null : value * weight / 100;
+      const round = (value, factor = 1) => Math.round(value * factor) / factor;
 
       return {
         id: row.id,
@@ -621,8 +623,8 @@ const getConstructorMenu = async (req, res) => {
         weight: weight,
         mealTypes: row.meal_types,
         ingredients: row.ingredients || [],
-        // null — у блюда не заполнена граммовка ингредиентов
-        nutrition: ingredientsWeight > 0 ? {
+        // null — нет заданного КБЖУ и граммовок ингредиентов
+        nutrition: nutrition100 ? {
           per100: {
             calories: round(nutrition100.calories),
             proteins: round(nutrition100.proteins, 10),
@@ -630,10 +632,10 @@ const getConstructorMenu = async (req, res) => {
             carbohydrates: round(nutrition100.carbohydrates, 10)
           },
           portion: {
-            calories: round(portion(nutrition100.calories)),
-            proteins: round(portion(nutrition100.proteins), 10),
-            fats: round(portion(nutrition100.fats), 10),
-            carbohydrates: round(portion(nutrition100.carbohydrates), 10)
+            calories: round(portion.calories),
+            proteins: round(portion.proteins, 10),
+            fats: round(portion.fats, 10),
+            carbohydrates: round(portion.carbohydrates, 10)
           }
         } : null
       };
