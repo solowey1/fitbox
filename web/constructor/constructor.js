@@ -97,6 +97,11 @@
     },
     mealImageWidth: 360, // ширина фото на кнопке, px (на экране ~165 px, запас под ретину)
     thumbnailWidth: 600, // ширина фото в карточке, px (карточка ~240 px, запас под ретину)
+    familyPortion: {
+      slug: 'large',
+      label: 'Семейная порция',
+      sticker: 'https://static.tildacdn.com/tila3866-6636-4234-a264-396133616635/sticker.png'
+    },
 
     // Названия опций товара в корзине Тильды (видны покупателю и в письме с заказом).
     // «Доставка» — дата ДД.ММ.ГГГГ: по ней бэкенд сохраняет дату доставки позиции
@@ -557,8 +562,8 @@
     return note;
   };
 
-  /** Стили подписей о доставке (цвета из CONFIG.colors) и подписей кнопок дней */
-  const injectDeliveryStyles = () => {
+  /** Стили конструктора, которые обновляются с серверным скриптом, без перепубликации Tilda */
+  const injectConstructorStyles = () => {
     if (document.getElementById('fbc-delivery-styles')) return;
     const c = CONFIG.colors;
     const style = document.createElement('style');
@@ -585,7 +590,9 @@
       // в контейнере Тильды: 940 px до 1200 px, 1160 px шире. Селектор с .fbc-day-list —
       // сильнее .fbc-day из стилей страницы (блок на Тильде стоит ниже этих стилей)
       '@media screen and (min-width:961px){.fbc-day-list .fbc-day{width:var(--fbc-day-width,auto);padding-left:18px;padding-right:18px;}}',
-      '@media screen and (min-width:1201px){.fbc-day-list .fbc-day{padding-left:24px;padding-right:24px;}}'
+      '@media screen and (min-width:1201px){.fbc-day-list .fbc-day{padding-left:24px;padding-right:24px;}}',
+      '.fbc .fbc-card-image{position:relative;}',
+      '.fbc .fbc-card-sticker{position:absolute;top:4px;right:4px;display:block;width:clamp(42px,30%,72px);height:auto;pointer-events:none;}'
     ].join('');
     document.head.appendChild(style);
   };
@@ -1174,9 +1181,19 @@
 
     const open = el('button', 'fbc-card-open');
     open.type = 'button';
-    open.setAttribute('aria-label', `Подробнее: ${dish.title}`);
+    const familyPortion = dish.mealTypes.includes(CONFIG.familyPortion.slug);
+    const photo = lazyImage('fbc-card-image', dish.image);
+    if (familyPortion) {
+      const sticker = el('img', 'fbc-card-sticker');
+      sticker.src = CONFIG.familyPortion.sticker;
+      sticker.alt = ''; // название стикера уже есть в доступном имени кнопки
+      sticker.loading = 'lazy';
+      sticker.decoding = 'async';
+      photo.append(sticker);
+    }
+    open.setAttribute('aria-label', `Подробнее: ${dish.title}${familyPortion ? ` · ${CONFIG.familyPortion.label}` : ''}`);
     // внутри button допустимы только строчные элементы — заголовок оформлен span
-    open.append(lazyImage('fbc-card-image', dish.image), el('span', 'fbc-card-title', dish.title));
+    open.append(photo, el('span', 'fbc-card-title', dish.title));
     // окно блюда — по клику на любое место карточки (кнопка выше остаётся для клавиатуры:
     // её клик всплывает сюда же); счётчик и «Добавить» клик дальше не пускают
     card.addEventListener('click', () => openDialog(dish));
@@ -1479,7 +1496,7 @@
     state.mealTypes.forEach((type) => {
       const ofType = dishes.filter(dish => dish.mealTypes.indexOf(type.slug) !== -1);
       const count = ofType.length;
-      if (!count) return; // приёма нет в меню этого дня — кнопки нет (например, «Большие порции»)
+      if (!count) return; // приёма нет в меню этого дня — кнопки нет
       const prices = ofType.map(dish => Number(dish.price)).filter(price => price > 0);
       const minPrice = prices.length ? Math.min(...prices) : 0;
       const image = CONFIG.mealImages[type.slug] || '';
@@ -1782,7 +1799,7 @@
     }
 
     state.imageObserver = initImageObserver();
-    injectDeliveryStyles();
+    injectConstructorStyles();
     start();
 
     // стоимость доставки: подписи в корзине пересчитываются вместе с ней (зона, дата, товары)
@@ -1820,7 +1837,7 @@
     }, true);
 
     window.FITBOX_CONSTRUCTOR = {
-      VERSION: 'fitbox-1.5.2',
+      VERSION: 'fitbox-1.5.3',
       CONFIG,
       reload: () => state.root && start(),
       debug: () => ({
