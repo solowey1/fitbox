@@ -42,19 +42,17 @@ fitbox.solowey.ru {
 # Картинки, скрипты, формы и корзина Тильды лежат на других, не заблокированных адресах —
 # браузер ходит к ним напрямую.
 #
-# Чтобы подключить сайт: A-запись → IP этого сервера, пара блоков внизу по образцу.
-# IP Тильды для сайта: `dig +short <домен>` ДО смены DNS (fitbox.su — 176.57.65.237, города —
-# 185.215.4.45). Проверить адрес: curl --resolve <домен>:443:<IP> https://<домен>/ — должно быть 200
-# без ошибки сертификата. Тильда сменит адрес и сайт перестанет открываться — поменять здесь.
+# Для подключения сайта: A-запись → IP этого сервера, в блоке ниже — системный
+# домен проекта Тильды. Проверка upstream: curl -H "Host: <домен>" https://project<ID>.tilda.ws/
+# Caddy выпускает сертификаты публичных доменов и автоматически перенаправляет HTTP на HTTPS.
 
-# {args[0]} — IP страниц Тильды, {args[1]} — имя сайта
+# {args[0]} — системный домен проекта Тильды, {args[1]} — публичный домен сайта
 (tilda_site) {
 	reverse_proxy https://{args[0]} {
 		header_up Host {args[1]}
 		transport http {
-			# Сертификат Тильды проверяется по имени сайта. Тильда продлевает его сама —
-			# для этого блок http:// ниже пропускает к ней проверки Let's Encrypt
-			tls_server_name {args[1]}
+			# TLS проверяется по системному домену проекта, а Host определяет сайт в Тильде.
+			tls_server_name {args[0]}
 			dial_timeout 10s
 		}
 	}
@@ -65,60 +63,26 @@ fitbox.solowey.ru {
 	}
 }
 
-# Порт 80: проверки Let's Encrypt для сертификата Тильды пропускаем к Тильде
-# (у неё общий сертификат на несколько сайтов — сорвётся проверка одного, не продлится весь).
-# Свои проверки Caddy обрабатывает сам до этих правил. Остальное — на https.
-(tilda_http) {
-	handle /.well-known/acme-challenge/* {
-		reverse_proxy http://{args[0]} {
-			header_up Host {args[1]}
-		}
-	}
-	handle {
-		redir https://{host}{uri} 308
-	}
-}
-
 # Основной сайт
 fitbox.su {
-	import tilda_site 176.57.65.237 fitbox.su
-}
-
-http://fitbox.su {
-	import tilda_http 176.57.65.237 fitbox.su
+	import tilda_site project8266119.tilda.ws fitbox.su
 }
 
 # Города
 kzn.fitbox.su {
-	import tilda_site 185.215.4.45 kzn.fitbox.su
-}
-
-http://kzn.fitbox.su {
-	import tilda_http 185.215.4.45 kzn.fitbox.su
+	import tilda_site project8938465.tilda.ws kzn.fitbox.su
 }
 
 smr.fitbox.su {
-	import tilda_site 185.215.4.45 smr.fitbox.su
-}
-
-http://smr.fitbox.su {
-	import tilda_http 185.215.4.45 smr.fitbox.su
+	import tilda_site project8938471.tilda.ws smr.fitbox.su
 }
 
 tlt.fitbox.su {
-	import tilda_site 185.215.4.45 tlt.fitbox.su
-}
-
-http://tlt.fitbox.su {
-	import tilda_http 185.215.4.45 tlt.fitbox.su
+	import tilda_site project8938479.tilda.ws tlt.fitbox.su
 }
 
 dmt.fitbox.su {
-	import tilda_site 185.215.4.45 dmt.fitbox.su
-}
-
-http://dmt.fitbox.su {
-	import tilda_http 185.215.4.45 dmt.fitbox.su
+	import tilda_site project8938429.tilda.ws dmt.fitbox.su
 }
 
 # У Тильды нет сертификата на www — сертификат выпускает Caddy, адрес ведёт на основной сайт
